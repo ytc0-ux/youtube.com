@@ -125,7 +125,7 @@ body,button,input{font-family:Roboto,Arial,sans-serif}
 .buf:after{content:"";position:absolute;inset:0;background:#0007}
 .sp{position:relative;z-index:2;width:52px;height:52px;border:5px solid #fff3;border-top-color:#fff;border-radius:50%;animation:spin .9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-</style></head><body>
+</style><script type="application/json" id="siteconf">{}</script></head><body>
 <header>
  <div class="hl"><svg viewBox="0 0 24 24" class="hi"><path d="M3 6h18M3 12h18M3 18h18"/></svg><div class="logo" onclick="home()"><i></i>YouTube<sup>LK</sup></div></div>
  <div class="sc"><div class="search"><input placeholder="Search"><button><svg viewBox="0 0 24 24" class="hi"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button></div><button class="mic"><svg viewBox="0 0 24 24" class="hi"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button></div>
@@ -170,6 +170,7 @@ body,button,input{font-family:Roboto,Arial,sans-serif}
  </div>
 </main></div>
 <script>
+const SRC="<!DOCTYPE html>\n"+document.documentElement.outerHTML;
 const V=[
 ["Pakistan A vs Sri Lanka A | Final Highlights","Sports TV","313 views · 4 min ago","5:00","#1b5e20,#0d2a12"],
 ["Black Friday Free Legendary Skin Decoration","COC Sinhalen","13K views · 2d ago","11:46","#1565c0,#0a2a5c"],
@@ -372,12 +373,17 @@ const _h7=home;home=function(){bl++;_h7()};
 (function(){
 const ADMIN_PIN="1234"; // change this PIN
 const DEF=()=>({edits:{},hidden:[],added:[],links:{},thumbs:{}});
-let ov=DEF(),dbh=null,unlocked=false,clicks=0,ct=null,aUnsub=null,tab="v",room=0,isOpen=false,newThumb=null;
+let ov=DEF(),art=null,unlocked=false,clicks=0,ct=null,aUnsub=null,tab="v",room=0,isOpen=false,newThumb=null;
+try{ov=Object.assign(DEF(),JSON.parse($("siteconf").textContent||"{}"))}catch(e){}
 const BASE=V.length,ORIG=V.map(v=>v.slice()),ORIGIM=IM.slice(0,BASE);
+const CONF_RE=/(<script type="application\/json" id="siteconf">)[\s\S]*?(<\/script>)/;
 async function save(){
-  if(!dbh){alert("Saving isn’t available here (the database is offline).");return false}
-  try{await dbh.doc("site/config").set(JSON.parse(JSON.stringify(ov)));return true}
-  catch(e){alert("Could not save. Only the page owner or editors can save changes.");return false}
+  if(!art){alert("Saving isn’t available. Only the page owner or editors can save changes.");return false}
+  try{
+    const json=JSON.stringify(ov).replace(/</g,"\\u003c");
+    await art.publish(SRC.replace(CONF_RE,(m,a,b)=>a+json+b));
+    return true;
+  }catch(e){alert("Could not save changes.");return false}
 }
 
 function parseLink(u){
@@ -401,7 +407,7 @@ function toThumb(file){
     r.onload=()=>{const im=new Image();im.onerror=rej;
       im.onload=()=>{const W=480,H=270,c=document.createElement("canvas");c.width=W;c.height=H;const x=c.getContext("2d");
         const k=Math.max(W/im.width,H/im.height),w=im.width*k,h=im.height*k;
-        x.drawImage(im,(W-w)/2,(H-h)/2,w,h);c.toBlob(b=>b?res(b):rej(new Error("x")),"image/jpeg",.8)};
+        x.drawImage(im,(W-w)/2,(H-h)/2,w,h);res(c.toDataURL("image/jpeg",.7))};
       im.src=r.result};
     r.readAsDataURL(file);
   });
@@ -419,14 +425,7 @@ function applyAll(){
   renderGrid();
 }
 applyAll();
-(async()=>{
-  let d=null;try{d=await claude.use("db")}catch(e){}
-  if(!d)return;dbh=d;
-  d.doc("site/config").onSnapshot(sn=>{
-    ov=Object.assign(DEF(),sn.exists?sn.data():{});
-    applyAll();
-  },e=>{});
-})();
+(async()=>{try{art=await claude.use("artifact")}catch(e){}})();
 
 document.head.insertAdjacentHTML("beforeend",`<style>
 #adm{position:fixed;inset:0;z-index:99;background:#000b;display:none;align-items:center;justify-content:center;padding:12px;color-scheme:dark}
@@ -481,9 +480,9 @@ function render(){
 }
 function openAdmin(){
   if(!unlocked){const p=prompt("Admin PIN");if(p===null)return;if(p!==ADMIN_PIN){alert("Wrong PIN");return}unlocked=true}
-  $("adm").style.display="flex";isOpen=true;render();
+  $("adm").style.display="flex";isOpen=true;try{sessionStorage.setItem("adm","1")}catch(e){}render();
 }
-function closeAdmin(){$("adm").style.display="none";isOpen=false;if(aUnsub){aUnsub();aUnsub=null}}
+function closeAdmin(){$("adm").style.display="none";isOpen=false;try{sessionStorage.removeItem("adm")}catch(e){}if(aUnsub){aUnsub();aUnsub=null}}
 
 $("me").addEventListener("click",()=>{
   clicks++;clearTimeout(ct);ct=setTimeout(()=>{clicks=0},700);
@@ -497,12 +496,8 @@ document.querySelector("#adm .atabs").addEventListener("click",e=>{const t=e.tar
 $("abody").addEventListener("change",async e=>{
   const f=e.target;if(f.type!=="file"||!f.files[0])return;
   let url;
-  try{
-    const as=await claude.use("assets");
-    if(!as){alert("Thumbnail upload isn’t available (editors only).");return}
-    if(f.id==="anf")$("anfn").textContent="Uploading…";
-    url=(await as.upload(await toThumb(f.files[0]))).url;
-  }catch(err){alert("Could not upload that image");return}
+  try{url=await toThumb(f.files[0])}catch(err){alert("Could not read that image");return}
+  if(f.id==="anf")$("anfn").textContent=f.files[0].name;
   if(f.id==="anf"){newThumb=url;$("anfn").textContent=f.files[0].name;return}
   const row=f.closest(".avid");if(!row)return;const i=+row.dataset.i;
   IM[i]=url;ov.thumbs[i]=url;save();renderGrid();row.querySelector(".athumb").src=url;
@@ -525,7 +520,7 @@ $("abody").addEventListener("click",async e=>{
   }
   if(a==="reset"){
     if(!confirm("Reset all admin changes?"))return;
-    ov=DEF();await save();location.reload();return;
+    ov=DEF();await save();return;
   }
   if(a==="lock"){unlocked=false;closeAdmin();return}
   const row=t.closest(".avid");if(!row)return;const i=+row.dataset.i,v=V[i];
@@ -544,5 +539,6 @@ $("abody").addEventListener("click",async e=>{
     save();renderGrid();render();
   }
 });
+try{if(sessionStorage.getItem("adm")==="1"){unlocked=true;openAdmin()}}catch(e){}
 })();
 </script></body></html>
