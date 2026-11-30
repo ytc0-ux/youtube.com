@@ -125,151 +125,7 @@ body,button,input{font-family:Roboto,Arial,sans-serif}
 .buf:after{content:"";position:absolute;inset:0;background:#0007}
 .sp{position:relative;z-index:2;width:52px;height:52px;border:5px solid #fff3;border-top-color:#fff;border-radius:50%;animation:spin .9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-</style><script type="application/json" id="siteconf">{}</script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/dist/umd/supabase.js"></script>
-<script>
-/* supabase-db.js
- * Makes the site store chat, comments and admin-panel changes in Supabase,
- * with live updates (Realtime + a 15s safety poll). Also saves users.
- * Needs supabase-js loaded first. Run supabase-setup.sql once before using.
- */
-(function () {
-  const SUPABASE_URL = "https://wmmjgehgzcydbezsikmo.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_aDz2hKBqNu8n1Jk0qPvLeQ_cSXFYYtb"; // publishable key (safe in the browser). Never put the secret key here.
-
-  // Small red banner so connection problems are visible without opening the console.
-  function banner(msg) {
-    console.warn("[Supabase] " + msg);
-    const show = () => {
-      let b = document.getElementById("sbstatus");
-      if (!b) {
-        b = document.createElement("div"); b.id = "sbstatus";
-        b.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:9999;max-width:90vw;background:#b00020;color:#fff;font:12px/1.4 Arial;padding:6px 10px;border-radius:6px;cursor:pointer";
-        b.onclick = () => b.remove(); document.body.appendChild(b);
-      }
-      b.textContent = "Supabase: " + msg + " (tap to hide)";
-    };
-    if (document.body) show(); else document.addEventListener("DOMContentLoaded", show);
-  }
-
-  if (window.claude) { banner("this page is running inside Claude, which blocks Supabase. Upload the file to your own hosting."); return; }
-  if (!window.supabase) { banner("supabase-js did not load (blocked network or ad-blocker?)."); return; }
-  const ok = !!SUPABASE_KEY;
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-
-  // Connection test: tells you if the SQL setup was not run, or the key is wrong.
-  sb.from("site_config").select("id").limit(1).then(({ error }) => {
-    if (error) banner(error.code === "42P01" || /does not exist|schema cache/i.test(error.message)
-      ? "tables not found. Run supabase-setup.sql in the Supabase SQL Editor."
-      : "connection problem: " + error.message);
-    else console.log("[Supabase] connected");
-  });
-
-  const pin = () => { if (!window.__pin) throw new Error("Admin PIN required"); return window.__pin; };
-  const rpc = async (fn, args) => { const { error } = await sb.rpc(fn, args); if (error) throw error; };
-
-  // load() now + whenever the table changes (Realtime) + every 15s as a safety net
-  function watch(table, filter, load) {
-    let t = null;
-    const run = () => { clearTimeout(t); t = setTimeout(load, 150); };
-    load();
-    const cfg = { event: "*", schema: "public", table };
-    if (filter) cfg.filter = filter;
-    const ch = sb.channel("w-" + table + "-" + Math.random().toString(36).slice(2)).on("postgres_changes", cfg, run).subscribe();
-    const poll = setInterval(load, 15000);
-    return () => { clearInterval(poll); clearTimeout(t); sb.removeChannel(ch); };
-  }
-
-  // Small Firestore-style layer so the existing page code works unchanged.
-  const db = {
-    collection(path) {
-      const room = (path.match(/^rooms\/(.+)\/msgs$/) || [])[1];
-      if (room) {
-        let lim = 300;
-        const q = {
-          limit(n) { lim = n; return q; },
-          onSnapshot(next, err) {
-            return watch("messages", "room=eq." + room, async () => {
-              const { data, error } = await sb.from("messages").select("*").eq("room", room).order("ts", { ascending: false }).limit(lim);
-              if (error) { err && err(error); return; }
-              next({ docs: data.map(r => ({ id: r.ts + "_" + r.uid, exists: true,
-                data: () => ({ t: r.text, n: r.name, uid: r.uid, ts: Number(r.ts) }) })) });
-            });
-          },
-          doc(id) {
-            return {
-              async set(d) {
-                const { error } = await sb.from("messages").insert({ room, uid: d.uid, name: d.n, text: d.t, ts: d.ts });
-                if (error) throw error;
-              },
-              async delete() {
-                const i = id.indexOf("_");
-                await rpc("admin_delete_message", { p_pin: pin(), p_room: room, p_ts: Number(id.slice(0, i)), p_uid: id.slice(i + 1) });
-              }
-            };
-          }
-        };
-        return q;
-      }
-      if (path === "thumbs") {
-        return {
-          onSnapshot(next, err) {
-            return watch("thumbs", null, async () => {
-              const { data, error } = await sb.from("thumbs").select("key,data");
-              if (error) { err && err(error); return; }
-              next({ docs: data.map(r => ({ id: r.key, exists: true, data: () => ({ u: r.data }) })) });
-            });
-          },
-          doc(k) {
-            return {
-              async set(d) { await rpc("admin_set_thumb", { p_pin: pin(), p_key: k, p_data: d.u }); },
-              async delete() { await rpc("admin_delete_thumb", { p_pin: pin(), p_key: k }); }
-            };
-          }
-        };
-      }
-      throw new Error("Unknown collection " + path);
-    },
-    doc(path) {
-      if (path !== "site/config") throw new Error("Unknown doc " + path);
-      return {
-        onSnapshot(next, err) {
-          return watch("site_config", null, async () => {
-            const { data, error } = await sb.from("site_config").select("data").eq("id", 1).maybeSingle();
-            if (error) { err && err(error); return; }
-            next({ exists: !!data, data: () => (data ? data.data : undefined) });
-          });
-        },
-        async set(d) { await rpc("admin_set_config", { p_pin: pin(), p_data: d }); }
-      };
-    }
-  };
-
-  // The page calls claude.use("db"); on a normal host there is no window.claude, so provide it.
-  if (!window.claude) window.claude = { use: async n => (n === "db" ? db : null) };
-
-  // ----- save visitors into the "site_users" table (after they pick a name) -----
-  const get = k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
-  const set = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
-  async function sync() {
-    const uid = get("uid"), name = get("nm");
-    if (!uid || !name) return;
-    const sig = uid + "|" + name;
-    if (get("sb_sig") === sig) return;
-    const { error } = await sb.from("site_users").insert({ uid, name });
-    if (error && error.code !== "23505") console.warn("Could not save user:", error.message); else set("sb_sig", sig);
-  }
-  document.addEventListener("DOMContentLoaded", () => {
-    ["send", "sendC"].forEach(fn => {
-      const orig = window[fn];
-      if (typeof orig !== "function") return;
-      window[fn] = async function () { const r = await orig.apply(this, arguments); sync(); return r; };
-    });
-    sync();
-  });
-})();
-
-</script>
-</head><body>
+</style><script type="application/json" id="siteconf">{}</script></head><body>
 <header>
  <div class="hl"><svg viewBox="0 0 24 24" class="hi"><path d="M3 6h18M3 12h18M3 18h18"/></svg><div class="logo" onclick="home()"><i></i>YouTube<sup>LK</sup></div></div>
  <div class="sc"><div class="search"><input placeholder="Search"><button><svg viewBox="0 0 24 24" class="hi"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button></div><button class="mic"><svg viewBox="0 0 24 24" class="hi"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button></div>
@@ -473,11 +329,56 @@ document.head.insertAdjacentHTML("beforeend","<style>.dp-me{background:url(data:
 const ago=t=>{const s=Math.max(0,(Date.now()-t)/1000);if(s<60)return"just now";if(s<3600)return Math.floor(s/60)+(s<120?" minute":" minutes")+" ago";if(s<86400)return Math.floor(s/3600)+(s<7200?" hour":" hours")+" ago";return Math.floor(s/86400)+" day(s) ago"};
 const IC=(p)=>`<svg viewBox="0 0 24 24" class="ic">${p}</svg>`;
 function setMode(live){$("chat").style.display=live?"":"none";$("cm").style.display=live?"none":"block"}
-function subC(){if(unsub){unsub();unsub=null}if(!db){$("clist").innerHTML="";return}const my=cur;
-unsub=db.collection("rooms/v"+cur+"/msgs").limit(300).onSnapshot(s=>{if(my!==cur)return;
-const a=s.docs.map(d=>d.data()).sort((x,y)=>y.ts-x.ts);
-$("cc").textContent=a.length+(a.length==1?" Comment":" Comments");
-$("clist").innerHTML=a.map(m=>`<div class="cmt"><div class="av${m.uid===myid?' dp-me':''}" style="background:hsl(${(m.uid||"").split("").reduce((x,c)=>x+c.charCodeAt(0)*7,0)%360},55%,55%);color:#fff">${esc((m.n||"U")[0].toUpperCase())}</div><div><div><b>@${esc(m.n||"User")}</b><small>${ago(m.ts)}</small></div><p>${esc(m.t)}</p><div class="ac">${IC('<path d="M7 11v10H3V11zM7 11l4-8c2 0 3 1.5 2.5 3.5L13 10h6a2 2 0 012 2.4l-1.5 7A2 2 0 0117.5 21H7"/>')}${IC('<path d="M7 13V3H3v10zM7 13l4 8c2 0 3-1.5 2.5-3.5L13 14h6a2 2 0 002-2.4l-1.5-7A2 2 0 0017.5 3H7"/>')}<span>Reply</span></div></div></div>`).join("")},e=>{})}
+let lastC=null,rbOpen=false;
+const ckey=m=>m.ts+"_"+m.uid;
+const hue=u=>(u||"").split("").reduce((x,c)=>x+c.charCodeAt(0)*7,0)%360;
+const LIKE='<path d="M7 11v10H3V11zM7 11l4-8c2 0 3 1.5 2.5 3.5L13 10h6a2 2 0 012 2.4l-1.5 7A2 2 0 0117.5 21H7"/>';
+const DISLIKE='<path d="M7 13V3H3v10zM7 13l4 8c2 0 3-1.5 2.5-3.5L13 14h6a2 2 0 002-2.4l-1.5-7A2 2 0 0017.5 3H7"/>';
+document.head.insertAdjacentHTML("beforeend","<style>.rps{margin-left:56px}.cmt.rp{margin:14px 0 0}.cmt.rp .av{width:24px;height:24px;font-size:11px}.rbox .add .av{width:24px;height:24px}.rbtn:hover{text-decoration:underline}</style>");
+function cHTML(m,isRep){
+  const k=ckey(m);
+  return `<div class="cmt${isRep?" rp":""}"><div class="av${m.uid===myid?" dp-me":""}" style="background:hsl(${hue(m.uid)},55%,55%);color:#fff">${esc((m.n||"U")[0].toUpperCase())}</div><div style="flex:1;min-width:0"><div><b>@${esc(m.n||"User")}</b><small>${ago(m.ts)}</small></div><p>${esc(m.t)}</p><div class="ac">${IC(LIKE)}${IC(DISLIKE)}<span class="rbtn" data-k="${esc(k)}" data-r="${esc(m.rp||k)}" data-n="${esc(m.n||"User")}" data-rep="${m.rp?1:""}" style="cursor:pointer">Reply</span></div><div class="rbox" data-box="${esc(k)}"></div></div></div>`;
+}
+function renderC(){
+  if(!lastC||rbOpen)return;
+  const all=lastC,keys=new Set(all.map(ckey));
+  const top=all.filter(m=>!m.rp||!keys.has(m.rp)).sort((x,y)=>y.ts-x.ts);
+  const reps={};all.filter(m=>m.rp&&keys.has(m.rp)).sort((x,y)=>x.ts-y.ts).forEach(m=>{(reps[m.rp]=reps[m.rp]||[]).push(m)});
+  $("cc").textContent=all.length+(all.length==1?" Comment":" Comments");
+  $("clist").innerHTML=top.map(m=>{const r=reps[ckey(m)]||[];return cHTML(m,false)+(r.length?`<div class="rps">${r.map(x=>cHTML(x,true)).join("")}</div>`:"")}).join("");
+}
+function subC(){if(unsub){unsub();unsub=null}lastC=null;rbOpen=false;$("clist").innerHTML="";if(!db)return;const my=cur;
+unsub=db.collection("rooms/v"+cur+"/msgs").limit(300).onSnapshot(s=>{if(my!==cur)return;lastC=s.docs.map(d=>d.data());renderC()},e=>{})}
+async function sendR(root,text){
+  text=String(text).trim();if(!text||!db)return null;
+  if(!name){name=(prompt("Display name")||"").trim().slice(0,20)||"User";try{localStorage.setItem("nm",name)}catch(e){}}
+  const m={t:text.slice(0,500),n:name,uid:myid,ts:Date.now(),rp:root};
+  try{await db.collection("rooms/v"+cur+"/msgs").doc(m.ts+"_"+myid).set(m);return m}catch(e){return null}
+}
+function closeRB(){rbOpen=false;document.querySelectorAll("#clist .rbox").forEach(b=>{b.innerHTML=""});renderC()}
+$("clist").addEventListener("click",async e=>{
+  const b=e.target.closest(".rbtn");
+  if(b){
+    document.querySelectorAll("#clist .rbox").forEach(x=>{x.innerHTML=""});
+    const box=document.querySelector('#clist .rbox[data-box="'+b.dataset.k+'"]');if(!box)return;
+    rbOpen=true;
+    box.innerHTML='<div class="add" style="margin-top:8px"><div class="av dp-me"></div><input class="rin" placeholder="Add a reply..." maxlength="500" autocomplete="off"></div><div class="cb" style="display:flex"><button class="rcancel">Cancel</button><button class="p rsend">Reply</button></div>';
+    const inp=box.querySelector(".rin");inp.dataset.r=b.dataset.r;if(b.dataset.rep)inp.value="@"+b.dataset.n+" ";inp.focus();return;
+  }
+  if(e.target.closest(".rcancel")){closeRB();return}
+  const sbn=e.target.closest(".rsend");
+  if(sbn){
+    const inp=sbn.closest(".rbox").querySelector(".rin");if(!inp.value.trim())return;
+    const m=await sendR(inp.dataset.r,inp.value);
+    if(m&&lastC)lastC.push(m);
+    closeRB();
+  }
+});
+$("clist").addEventListener("keydown",e=>{
+  if(!e.target.classList.contains("rin"))return;
+  if(e.key==="Enter")e.target.closest(".rbox").querySelector(".rsend").click();
+  if(e.key==="Escape"){e.stopPropagation();closeRB()}
+});
 function cancelC(){$("ci2").value="";$("cbt").style.display="none"}
 async function sendC(){const inp=$("ci2");const t=inp.value.trim();if(!t||!db)return;
 if(!name){name=(prompt("Display name")||"").trim().slice(0,20)||"User";try{localStorage.setItem("nm",name)}catch(e){}}
@@ -655,7 +556,7 @@ function render(){
   b.scrollTop=sc;
 }
 function openAdmin(){
-  if(!unlocked){const p=prompt("Admin PIN");if(p===null)return;if(p!==ADMIN_PIN){alert("Wrong PIN");return}window.__pin=p;unlocked=true}
+  if(!unlocked){const p=prompt("Admin PIN");if(p===null)return;if(p!==ADMIN_PIN){alert("Wrong PIN");return}unlocked=true}
   $("adm").style.display="flex";isOpen=true;try{sessionStorage.setItem("adm","1")}catch(e){}render();
 }
 function closeAdmin(){$("adm").style.display="none";isOpen=false;try{sessionStorage.removeItem("adm")}catch(e){}if(aUnsub){aUnsub();aUnsub=null}}
